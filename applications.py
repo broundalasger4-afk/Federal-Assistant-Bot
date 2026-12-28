@@ -4,8 +4,11 @@ import re
 
 import discord
 
+import media
 from tickets import STYLES, AdminView, TextModal
 
+PICTURES = [("app_panel_top", "Panel: picture above"), ("app_panel_bottom", "Panel: picture below"),
+            ("app_dm_top", "Accept/deny DM: above"), ("app_dm_bottom", "Accept/deny DM: below")]
 DEFAULT = {"title": "📋 FBI Applications", "description": "Choose a position to apply for.", "color": "0B2A5B",
            "placeholder": "Choose a position...", "accept": "Congratulations, your application was accepted!",
            "deny": "Unfortunately your application was denied.", "mode": "buttons", "channel": None,
@@ -156,7 +159,13 @@ async def decide(i, message, what, nr, reason):
             except discord.HTTPException:
                 notes.append("Role not given: move the bot's role above it.")
         try:
-            await member.send(f"**{i.guild.name}**: {c[what]}" + (f"\nReason: {reason}" if reason else ""))
+            text = f"**{i.guild.name}**: {c[what]}" + (f"\nReason: {reason}" if reason else "")
+            top, bottom = media.pair(i.guild_id, "app_dm")
+            if top or bottom:
+                view, files = media.card(text, int(c["color"], 16), top, bottom)
+                await member.send(view=view, files=files)
+            else:
+                await member.send(text)
         except discord.HTTPException:
             notes.append("Could not DM the applicant.")
     except discord.HTTPException:
@@ -207,14 +216,23 @@ def embed(c):
     return discord.Embed(title=c["title"], description=c["description"], color=int(c["color"], 16))
 
 
-def panel_view(c):
-    view = discord.ui.View(timeout=None)
+def panel_controls(c):
     if c["mode"] == "dropdown":
-        view.add_item(ApplySelect(c))
-    else:
-        for t in c["types"]:
-            view.add_item(Apply(t["id"], t))
-    return view
+        return [ApplySelect(c)]
+    return [Apply(t["id"], t) for t in c["types"]]
+
+
+def panel_message(guild, c):
+    """Arguments for send(): a picture card if pictures are set, else the plain embed."""
+    top, bottom = media.pair(guild, "app_panel")
+    if top or bottom:
+        view, files = media.card(f"## {c['title']}\n{c['description']}", int(c["color"], 16), top, bottom,
+                                 panel_controls(c))
+        return {"view": view, "files": files}
+    view = discord.ui.View(timeout=None)
+    for item in panel_controls(c):
+        view.add_item(item)
+    return {"embed": embed(c), "view": view}
 
 
 # ---------- Dashboard ----------
@@ -227,6 +245,12 @@ def status(c):
         role = f"<@&{t['role']}>" if t["role"] else "none"
         e.add_field(name=f"{t['emoji']} {t['label']}"[:256], inline=False,
                     value=f"{'Open' if t['open'] else 'Closed'}, {len(t['questions'])} questions, role: {role}")
+    return e
+
+
+def dashboard_status(guild):
+    e = status(load(guild))
+    e.add_field(name="Pictures", value=media.summary(guild, PICTURES), inline=False)
     return e
 
 
@@ -249,7 +273,7 @@ class AppDashboard(AdminView):
     async def change(self, i, **values):
         c = {**load(i.guild_id), **values}
         save(i.guild_id, c)
-        await i.response.edit_message(embed=status(c), view=AppDashboard(i.guild_id))
+        await i.response.edit_message(embed=dashboard_status(i.guild_id), view=AppDashboard(i.guild_id))
 
     async def open_type(self, i, key):
         await i.response.send_message("Editing position:", view=TypeEditor(i.guild_id, key), ephemeral=True)
@@ -281,16 +305,23 @@ class AppDashboard(AdminView):
     async def mode(self, i, button):
         await self.change(i, mode="dropdown" if load(i.guild_id)["mode"] == "buttons" else "buttons")
 
+    @discord.ui.button(label="Pictures", emoji="🖼️", row=3)
+    async def pictures(self, i, button):
+        async def done(i):
+            await i.edit_original_response(embed=dashboard_status(i.guild_id), view=AppDashboard(i.guild_id))
+        await i.response.send_modal(media.PictureModal(i.guild_id, PICTURES, done))
+
     @discord.ui.button(label="Send panel here", style=discord.ButtonStyle.success, row=3)
     async def send(self, i, button):
         c = load(i.guild_id)
         if not c["types"] or not c["channel"]:
             return await i.response.send_message("Choose a review channel and add a position first.", ephemeral=True)
+        await i.response.defer(ephemeral=True)
         try:
-            await i.channel.send(embed=embed(c), view=panel_view(c))
+            await i.channel.send(**panel_message(i.guild_id, c))
         except discord.HTTPException:
-            return await i.response.send_message("Could not send. Check emojis and permissions.", ephemeral=True)
-        await i.response.send_message("Panel sent.", ephemeral=True)
+            return await i.followup.send("Could not send. Check emojis and permissions.", ephemeral=True)
+        await i.followup.send("Panel sent.", ephemeral=True)
 
 
 class TypeEditor(AdminView):
