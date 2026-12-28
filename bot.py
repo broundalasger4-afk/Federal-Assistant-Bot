@@ -17,6 +17,7 @@ import chain
 import duty
 import embeds
 import media
+import quota
 import texts
 import tickets
 import welcome
@@ -186,6 +187,7 @@ async def callsign_list(i: discord.Interaction, search: str = ""):
 duty.setup(db, make_embed, log, tag, lambda i: can_use_shifts(i))
 embeds.setup(db, make_embed)
 chain.setup(db, config)
+quota.setup(db, config)
 
 
 welcome.setup(db, make_embed, config)
@@ -247,6 +249,20 @@ chain_of_command.__signature__ = inspect.Signature(
                          default=inspect.Parameter.empty if n == 1 else None) for n in range(1, 26)])
 chain_cmd = app_commands.guild_only()(app_commands.command(
     name="chain-of-command", description="Post the chain of command, rank1 is the highest")(chain_of_command))
+
+
+@app_commands.command(name="quota-dm", description="DM every agent who has not reached the quota")
+@app_commands.guild_only()
+@access("shifts", True)
+@app_commands.describe(picture_above="Picture shown above the text", picture_below="Picture shown under the text")
+async def quota_dm(i: discord.Interaction, picture_above: discord.Attachment = None,
+                   picture_below: discord.Attachment = None):
+    await i.response.defer(ephemeral=True)
+    try:
+        pictures = (await media.read(picture_above), await media.read(picture_below))
+    except ValueError as error:
+        return await i.followup.send(str(error), ephemeral=True)
+    await quota.run(i, pictures)
 
 
 # ---------- Warrants ----------
@@ -548,7 +564,7 @@ async def dashboard(i: discord.Interaction):
 class FBIBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(LoaButton, embeds.ItemButton, embeds.ItemSelect)
-        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, chain_cmd):
+        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, quota_dm, chain_cmd):
             self.tree.add_command(c)
         self.add_dynamic_items(tickets.OpenButton, tickets.OpenSelect, applications.Apply,
                                applications.ApplySelect, applications.Review)

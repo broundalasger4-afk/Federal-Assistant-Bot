@@ -17,6 +17,9 @@ CATALOG = {
         "shift.top": ("Leaderboard", "🏆 Top 10 shift time", "{list}"),
         "shift.top_line": ("Leaderboard: one agent", None, "**{place}.** {user}: {time}"),
         "shift.top_none": ("Leaderboard is empty", None, "No shifts yet."),
+        "shift.quota_dm": ("/quota-dm: DM to agents", "⏰ Shift quota reminder",
+                           "Hi {user}, you have **{worked}** of **{quota}** this {period} in {server}. "
+                           "You still need **{remaining}**."),
     },
     "Warrants": {
         "warrant.embed": ("Warrant title and text", "🚨 Warrant #{number}: {suspect}", ""),
