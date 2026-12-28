@@ -1,3 +1,4 @@
+import inspect
 import os
 import re
 import sqlite3
@@ -227,6 +228,25 @@ async def shift_top(i: discord.Interaction):
                                time=duration(v['total'])) for n, v in enumerate(r, 1))
     text = text or texts.get(i.guild_id, "shift.top_none")
     await i.response.send_message(embed=message_embed(i.guild_id, "shift.top", list=text))
+
+
+async def chain_of_command(i: discord.Interaction, **ranks):
+    if not is_command(i):
+        return await i.response.send_message(texts.get(i.guild_id, "general.no_access"), ephemeral=True)
+    # rank1, rank2, ... in that order, each role once
+    ordered = sorted((int(name[4:]), role) for name, role in ranks.items() if role)
+    chain.save(i.guild_id, roles=list(dict.fromkeys(role.id for _, role in ordered)))
+    await i.response.defer(ephemeral=True)
+    await chain.post(i)
+
+
+# Discord allows 25 options: build rank1..rank25 instead of writing them all out
+chain_of_command.__signature__ = inspect.Signature(
+    [inspect.Parameter("i", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=discord.Interaction)]
+    + [inspect.Parameter(f"rank{n}", inspect.Parameter.KEYWORD_ONLY, annotation=discord.Role,
+                         default=inspect.Parameter.empty if n == 1 else None) for n in range(1, 26)])
+chain_cmd = app_commands.guild_only()(app_commands.command(
+    name="chain-of-command", description="Post the chain of command, rank1 is the highest")(chain_of_command))
 
 
 # ---------- Warrants ----------
@@ -528,7 +548,7 @@ async def dashboard(i: discord.Interaction):
 class FBIBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(LoaButton, embeds.ItemButton, embeds.ItemSelect)
-        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign):
+        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, chain_cmd):
             self.tree.add_command(c)
         self.add_dynamic_items(tickets.OpenButton, tickets.OpenSelect, applications.Apply,
                                applications.ApplySelect, applications.Review)

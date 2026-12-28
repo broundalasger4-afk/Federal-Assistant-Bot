@@ -33,10 +33,10 @@ def save(guild, **values):
 
 
 def message(guild):
-    """(view, files) of the message. Ranks follow the role order in Server Settings, highest first."""
+    """(view, files) of the message. Ranks are listed in the saved order, top rank first."""
     c = load(guild.id)
     parts = [f"## {c['title']}"] + ([c["intro"]] if c["intro"] else [])
-    roles = sorted(filter(None, map(guild.get_role, c["roles"])), reverse=True)
+    roles = [r for r in map(guild.get_role, c["roles"]) if r]
     for role in roles:
         members = sorted(role.members, key=lambda m: m.display_name.lower())
         lines = [m.mention for m in members[:20]] or [c["vacant"]]
@@ -93,11 +93,11 @@ def member_left(member):
 def status(guild, members_on=True):
     c = load(guild)
     e = discord.Embed(title="🏛️ Chain of command", description=(
-        "Pick the rank roles, then press **Post here**. The highest role in Server Settings is listed first, "
-        "and the message updates itself when someone's rank changes."))
+        "Use `/chain-of-command` to set the ranks in your own order. Or pick them below (ordered as in Server "
+        "Settings) and press **Post here**. The message updates itself when someone's rank changes."))
     if not members_on:
         e.description += "\n\n⚠️ Turn on **Server Members Intent** and restart the bot, or members are not listed."
-    e.add_field(name="Ranks", value=" ".join(f"<@&{r}>" for r in c["roles"]) or "None")
+    e.add_field(name="Ranks, top first", value="\n".join(f"<@&{r}>" for r in c["roles"]) or "None")
     e.add_field(name="Title", value=c["title"], inline=False)
     e.add_field(name="Text under the title", value=c["intro"][:1024] or "None", inline=False)
     e.add_field(name="Empty rank shows", value=c["vacant"])
@@ -120,7 +120,8 @@ class ChainDashboard(AdminView):
         return {"embed": status(guild, self.members_on), "view": ChainDashboard(guild, self.members_on)}
 
     async def pick_roles(self, i):
-        save(i.guild_id, roles=[r.id for r in self.roles.values])
+        # the menu cannot keep an order, so it uses Server Settings; /chain-of-command sets any order
+        save(i.guild_id, roles=[r.id for r in sorted(self.roles.values, reverse=True)])
         await i.response.edit_message(**self.overview(i.guild_id))
         schedule(i.guild, 1)
 
@@ -149,10 +150,15 @@ class ChainDashboard(AdminView):
         if not load(i.guild_id)["roles"]:
             return await i.response.send_message("Choose the rank roles first.", ephemeral=True)
         await i.response.defer(ephemeral=True)
-        view, files = message(i.guild)
-        try:
-            sent = await i.channel.send(view=view, files=files, allowed_mentions=NOBODY)
-        except discord.HTTPException:
-            return await i.followup.send("Could not send. Check the bot's access to this channel.", ephemeral=True)
-        save(i.guild_id, channel=i.channel.id, message=sent.id)
-        await i.followup.send("Chain of command posted.", ephemeral=True)
+        await post(i)
+
+
+async def post(i):
+    """Send the message in this channel and keep it updated. The interaction must be deferred."""
+    view, files = message(i.guild)
+    try:
+        sent = await i.channel.send(view=view, files=files, allowed_mentions=NOBODY)
+    except discord.HTTPException:
+        return await i.followup.send("Could not send. Check the bot's access to this channel.", ephemeral=True)
+    save(i.guild_id, channel=i.channel.id, message=sent.id)
+    await i.followup.send("Chain of command posted.", ephemeral=True)
