@@ -17,6 +17,7 @@ import chain
 import duty
 import embeds
 import media
+import promotion
 import quota
 import texts
 import tickets
@@ -188,6 +189,7 @@ duty.setup(db, make_embed, log, tag, lambda i: can_use_shifts(i))
 embeds.setup(db, make_embed)
 chain.setup(db, config)
 quota.setup(db, config)
+promotion.setup(db, config, log)
 
 
 welcome.setup(db, make_embed, config)
@@ -531,6 +533,12 @@ class Home(tickets.AdminView):
         await i.response.send_message(embed=chain.status(i.guild_id, on),
                                       view=chain.ChainDashboard(i.guild_id, on), ephemeral=True)
 
+    @discord.ui.button(label="Promotions", emoji="📈")
+    async def promotions(self, i, button):
+        on = i.client.intents.members
+        await i.response.send_message(embed=promotion.status(i.guild, on),
+                                      view=promotion.PromotionDashboard(i.guild_id, on), ephemeral=True)
+
     @discord.ui.button(label="Messages", emoji="💬")
     async def messages(self, i, button):
         await i.response.send_message("Edit any reply the bot sends. Shift panel, ticket, application and welcome "
@@ -566,6 +574,7 @@ class FBIBot(commands.Bot):
         self.add_dynamic_items(LoaButton, embeds.ItemButton, embeds.ItemSelect)
         for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, quota_dm, chain_cmd):
             self.tree.add_command(c)
+        promotion.start(self)
         self.add_dynamic_items(tickets.OpenButton, tickets.OpenSelect, applications.Apply,
                                applications.ApplySelect, applications.Review)
         self.add_view(tickets.CloseView())

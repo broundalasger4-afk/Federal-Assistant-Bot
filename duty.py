@@ -2,7 +2,8 @@
 import json
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as clock, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import discord
 
@@ -24,6 +25,7 @@ DEFAULT = {
     "button_end": "⏹️, End, red", "button_refresh": "🔄, Refresh, grey",
 }
 PERIODS = ("day", "week", "month", "all time")
+COPENHAGEN = ZoneInfo("Europe/Copenhagen")
 PANEL_PICTURES = [("shift_panel_top", "Panel: picture above"), ("shift_panel_bottom", "Panel: picture below")]
 LOG_PICTURES = [("shift_start_top", "Shift start: picture above"), ("shift_start_bottom", "Shift start: picture below"),
                 ("shift_end_top", "Shift end: picture above"), ("shift_end_bottom", "Shift end: picture below")]
@@ -78,11 +80,28 @@ def worked(shift, now):
     return (shift["stop"] or shift["break_start"] or now) - shift["start"] - (shift["paused"] or 0)
 
 
+def week_start(now):
+    """The last Friday 20:00 Copenhagen time: when the week resets and promotions happen."""
+    local = datetime.fromtimestamp(now, COPENHAGEN)
+    friday = local.date() - timedelta(days=(local.weekday() - 4) % 7)
+    start = datetime.combine(friday, clock(20), COPENHAGEN)
+    if start > local:
+        start = datetime.combine(friday - timedelta(days=7), clock(20), COPENHAGEN)
+    return int(start.timestamp())
+
+
+def worked_between(guild, user, since, until):
+    """Seconds on duty in shifts started in [since, until), counted no later than until."""
+    rows = db.execute("SELECT * FROM shifts WHERE guild=? AND user=? AND start>=? AND start<?",
+                      (guild, user, since, until)).fetchall()
+    return sum(max(0, min(worked(r, until), until - r["start"])) for r in rows)
+
+
 def period_start(period, now):
-    day = datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     if period == "week":
-        day -= timedelta(days=day.weekday())  # Monday
-    elif period == "month":
+        return week_start(now)
+    day = datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "month":
         day = day.replace(day=1)
     return 0 if period == "all time" else int(day.timestamp())
 
