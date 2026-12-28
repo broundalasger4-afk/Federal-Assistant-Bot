@@ -52,7 +52,6 @@ if db.execute("PRAGMA user_version").fetchone()[0] < 3:
         db.execute("UPDATE settings SET modules=modules||',applications' WHERE modules NOT LIKE '%applications%'")
         db.execute("PRAGMA user_version=3")
 media.setup(db)
-duty.setup(db)
 applications.setup(db, lambda g: "applications" in config(g)["modules"].split(","))
 current = ContextVar("current_settings", default=None)
 tickets.setup(db, lambda g: "tickets" in config(g)["modules"].split(","))
@@ -164,62 +163,39 @@ async def callsign_list(i: discord.Interaction, search: str = ""):
     await i.response.send_message(embed=make_embed("Callsigns", text or "None found."))
 
 
+duty.setup(db, make_embed, log, tag, lambda i: can_use_shifts(i))
+
+
 # ---------- Shifts ----------
 shift = app_commands.Group(name="shift", description="Shift system", guild_only=True)
 
 
-def active_shift(i):
-    r = db_read("SELECT * FROM shifts WHERE guild=? AND user=? AND stop IS NULL", i.guild_id, i.user.id)
-    return r[0] if r else None
+def can_use_shifts(i):
+    c = config(i.guild_id)
+    return "shifts" in c["modules"].split(",") and has_role(i.user, c["command_role"], c["agent_role"])
 
 
-async def announce(i, kind, **values):
-    """Send the customised shift message, update the on-duty role and write the shift log."""
-    c = duty.load(i.guild_id)
-    values["user"] = i.user.mention
-    values["callsign"] = tag(i.guild_id, i.user.id)
-    e = make_embed(duty.fill(c[f"{kind}_title"], values)[:256], duty.fill(c[f"{kind}_text"], values))
-    await i.response.defer()  # uploading pictures can take longer than Discord waits
-    await i.followup.send(**duty.message(i.guild_id, kind, e))
-    warning = await duty.set_role(i, kind == "start")
-    if warning:
-        await i.followup.send(warning, ephemeral=True)
-    await log(i.guild, e, duty.message(i.guild_id, kind, e))
-
-
-@shift.command(name="start", description="Start your shift")
+@shift.command(name="manage", description="Start, pause and end your shift and see your quota")
 @access("shifts")
-async def shift_start(i: discord.Interaction):
-    if active_shift(i):
-        return await i.response.send_message("You are already on shift.", ephemeral=True)
-    now = int(time.time())
-    db_write("INSERT INTO shifts(guild,user,start) VALUES(?,?,?)", i.guild_id, i.user.id, now)
-    await announce(i, "start", time=f"<t:{now}:t>", duration="")
-
-
-@shift.command(name="end", description="End your shift")
-@access("shifts")
-async def shift_end(i: discord.Interaction):
-    v = active_shift(i)
-    if not v:
-        return await i.response.send_message("You are not on shift.", ephemeral=True)
-    now = int(time.time())
-    db_write("UPDATE shifts SET stop=? WHERE id=?", now, v["id"])
-    await announce(i, "end", time=f"<t:{now}:t>", duration=duration(now - v["start"]))
+async def shift_manage(i: discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    view, files = duty.panel(i)
+    await i.followup.send(view=view, files=files, ephemeral=True)
 
 
 @shift.command(name="active", description="See who is on duty")
 @access("shifts")
 async def shift_active(i: discord.Interaction):
     r = db_read("SELECT * FROM shifts WHERE guild=? AND stop IS NULL ORDER BY start", i.guild_id)
-    text = "\n".join(f"<@{v['user']}>{tag(i.guild_id, v['user'])} since <t:{v['start']}:R>" for v in r[:40])
+    text = "\n".join(f"<@{v['user']}>{tag(i.guild_id, v['user'])} since <t:{v['start']}:R>"
+                     + (" (on break)" if v["break_start"] else "") for v in r[:40])
     await i.response.send_message(embed=make_embed("Agents on duty", text or "Nobody is on duty."))
 
 
 @shift.command(name="leaderboard", description="Total shift time")
 @access("shifts")
 async def shift_top(i: discord.Interaction):
-    r = db_read("SELECT user, SUM(stop-start) AS total FROM shifts WHERE guild=? AND stop IS NOT NULL "
+    r = db_read("SELECT user, SUM(stop-start-IFNULL(paused,0)) AS total FROM shifts WHERE guild=? AND stop IS NOT NULL "
              "GROUP BY user ORDER BY total DESC LIMIT 10", i.guild_id)
     text = "\n".join(f"**{n}.** <@{v['user']}>: {duration(v['total'])}" for n, v in enumerate(r, 1))
     await i.response.send_message(embed=make_embed("🏆 Top 10 shift time", text or "No shifts yet."))
