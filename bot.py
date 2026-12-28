@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 
 import applications
 import chain
+import deployment
 import duty
 import embeds
 import media
@@ -189,6 +190,7 @@ duty.setup(db, make_embed, log, tag, lambda i: can_use_shifts(i))
 embeds.setup(db, make_embed)
 chain.setup(db, config)
 quota.setup(db, config)
+deployment.setup(db, make_embed, config)
 promotion.setup(db, config, log)
 
 
@@ -286,6 +288,25 @@ async def quota_dm(i: discord.Interaction, picture_above: discord.Attachment = N
     except ValueError as error:
         return await i.followup.send(str(error), ephemeral=True)
     await quota.run(i, pictures)
+
+
+# ---------- Deployments ----------
+deploy = app_commands.Group(name="deployment", description="Roleplay deployments", guild_only=True)
+
+
+@deploy.command(name="vote", description="Start a vote for a deployment")
+@app_commands.describe(votes="Votes needed (otherwise the number set in /dashboard)")
+async def deployment_vote(i: discord.Interaction, votes: app_commands.Range[int, 1, 500] = None):
+    if not is_command(i):
+        return await i.response.send_message(texts.get(i.guild_id, "general.no_access"), ephemeral=True)
+    await deployment.start_vote(i, votes)
+
+
+@deploy.command(name="start", description="Announce that the deployment has started")
+async def deployment_start(i: discord.Interaction):
+    if not is_command(i):
+        return await i.response.send_message(texts.get(i.guild_id, "general.no_access"), ephemeral=True)
+    await deployment.start(i)
 
 
 # ---------- Warrants ----------
@@ -560,6 +581,11 @@ class Home(tickets.AdminView):
         await i.response.send_message(embed=promotion.status(i.guild, on),
                                       view=promotion.PromotionDashboard(i.guild_id, on), ephemeral=True)
 
+    @discord.ui.button(label="Deployments", emoji="🚨")
+    async def deployments(self, i, button):
+        await i.response.send_message(embed=deployment.status(i.guild_id),
+                                      view=deployment.DeploymentDashboard(i.guild_id), ephemeral=True)
+
     @discord.ui.button(label="Messages", emoji="💬")
     async def messages(self, i, button):
         await i.response.send_message("Edit any reply the bot sends. Shift panel, ticket, application and welcome "
@@ -593,8 +619,9 @@ async def dashboard(i: discord.Interaction):
 class FBIBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(LoaButton, embeds.ItemButton, embeds.ItemSelect)
-        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, quota_dm, chain_cmd, ranks_cmd):
+        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, quota_dm, chain_cmd, ranks_cmd, deploy):
             self.tree.add_command(c)
+        self.add_dynamic_items(deployment.VoteButton, deployment.VotersButton)
         promotion.start(self)
         self.add_dynamic_items(tickets.OpenButton, tickets.OpenSelect, applications.Apply,
                                applications.ApplySelect, applications.Review)
