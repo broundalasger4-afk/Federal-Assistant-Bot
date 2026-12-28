@@ -5,12 +5,11 @@ import time
 import discord
 from discord.ext import tasks
 
-import chain
 import duty
 import media
 from tickets import AdminView, TextModal
 
-DEFAULT = {"on": False, "channel": None, "handpicked": None, "last_run": 0,
+DEFAULT = {"on": False, "ranks": [], "channel": None, "handpicked": None, "last_run": 0,
            "title": "📈 Weekly Promotions", "intro": "Congratulations to everyone who reached their quota!",
            "line": "{user}: {old} ➜ {new}", "nobody": "No promotions this week."}
 HANDPICKED_NAME = "executive assistant director"
@@ -36,8 +35,8 @@ def save(guild, **values):
 
 
 def ladder(guild):
-    """Rank roles from the chain of command, highest first."""
-    return [r for r in map(guild.get_role, chain.load(guild.id)["roles"]) if r]
+    """The promotion ranks, highest first."""
+    return [r for r in map(guild.get_role, load(guild.id)["ranks"]) if r]
 
 
 def handpicked(guild):
@@ -57,9 +56,9 @@ def channel_for(guild):
 def problem(guild):
     """Why promotions cannot run, or None."""
     if not ladder(guild):
-        return "Set the ranks first with /chain-of-command."
+        return "Set the ranks first with /promotion-ranks."
     if not handpicked(guild):
-        return "Choose the handpicked rank (it must be one of the chain of command ranks)."
+        return "Choose the handpicked rank (it must be one of the promotion ranks)."
     if not channel_for(guild):
         return "Choose the promotion channel."
 
@@ -169,11 +168,14 @@ def status(guild, members_on=True):
     reason = problem(guild)
     e = discord.Embed(title="📈 Weekly promotions", description=(
         "Every Friday at 20:00 Copenhagen time, everyone who reached the quota since last Friday moves up one "
-        "chain of command rank. Words for the line: `{user}` `{old}` `{new}`."))
+        "promotion rank. Set them in your own order with `/promotion-ranks`, or pick them below (ordered as in "
+        "Server Settings). Words for the line: `{user}` `{old}` `{new}`."))
     if reason:
         e.description += f"\n\n⚠️ {reason}"
     if not members_on:
         e.description += "\n\n⚠️ Turn on **Server Members Intent** and restart the bot."
+    e.add_field(name="Ranks, top first", value="\n".join(r.mention for r in ladder(guild))[:1024] or "None",
+                inline=False)
     e.add_field(name="Status", value="🟢 On" if c["on"] else "🔴 Off")
     e.add_field(name="Channel", value=channel.mention if channel else "Not set")
     e.add_field(name="Handpicked from", value=first.mention if first else "Not set")
@@ -187,7 +189,10 @@ class PromotionDashboard(AdminView):
     def __init__(self, guild, members_on=True):
         super().__init__(timeout=900)
         self.members_on = members_on
-        self.channel = discord.ui.ChannelSelect(placeholder="Promotion channel", row=0,
+        self.ranks = discord.ui.RoleSelect(placeholder="Promotion ranks", max_values=25, row=0)
+        self.ranks.callback = self.pick_ranks
+        self.add_item(self.ranks)
+        self.channel = discord.ui.ChannelSelect(placeholder="Promotion channel", row=2,
                                                 channel_types=[discord.ChannelType.text, discord.ChannelType.news])
         self.channel.callback = self.pick_channel
         self.rank = discord.ui.RoleSelect(placeholder="Handpicked from this rank and up", row=1)
@@ -199,18 +204,22 @@ class PromotionDashboard(AdminView):
     def overview(self, guild):
         return {"embed": status(guild, self.members_on), "view": PromotionDashboard(guild.id, self.members_on)}
 
+    async def pick_ranks(self, i):
+        save(i.guild_id, ranks=[r.id for r in sorted(self.ranks.values, reverse=True)])
+        await i.response.edit_message(**self.overview(i.guild))
+
     async def pick_channel(self, i):
         save(i.guild_id, channel=self.channel.values[0].id)
         await i.response.edit_message(**self.overview(i.guild))
 
     async def pick_rank(self, i):
         role = self.rank.values[0]
-        if role.id not in chain.load(i.guild_id)["roles"]:
-            return await i.response.send_message("Pick one of the chain of command ranks.", ephemeral=True)
+        if role.id not in load(i.guild_id)["ranks"]:
+            return await i.response.send_message("Pick one of the promotion ranks.", ephemeral=True)
         save(i.guild_id, handpicked=role.id)
         await i.response.edit_message(**self.overview(i.guild))
 
-    @discord.ui.button(label="Turn on", style=discord.ButtonStyle.success, row=2)
+    @discord.ui.button(label="Turn on", style=discord.ButtonStyle.success, row=3)
     async def toggle(self, i, button):
         c = load(i.guild_id)
         if not c["on"]:
@@ -223,7 +232,7 @@ class PromotionDashboard(AdminView):
             save(i.guild_id, on=False)
         await i.response.edit_message(**self.overview(i.guild))
 
-    @discord.ui.button(label="Edit text", row=2)
+    @discord.ui.button(label="Edit text", row=3)
     async def text(self, i, button):
         c = load(i.guild_id)
 
@@ -236,13 +245,13 @@ class PromotionDashboard(AdminView):
             ("line", "Line per person: {user} {old} {new}", c["line"], 200, False),
             ("nobody", "Text when nobody is promoted", c["nobody"], 500, False)], done))
 
-    @discord.ui.button(label="Pictures", emoji="🖼️", row=2)
+    @discord.ui.button(label="Pictures", emoji="🖼️", row=3)
     async def pictures(self, i, button):
         async def done(i):
             await i.edit_original_response(**self.overview(i.guild))
         await i.response.send_modal(media.PictureModal(i.guild_id, PICTURES, done))
 
-    @discord.ui.button(label="Preview", row=2)
+    @discord.ui.button(label="Preview", row=3)
     async def preview(self, i, button):
         reason = problem(i.guild)
         if reason:
