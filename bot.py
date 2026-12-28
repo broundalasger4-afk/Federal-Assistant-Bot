@@ -11,6 +11,7 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 import applications
+import media
 import tickets
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -49,6 +50,7 @@ if db.execute("PRAGMA user_version").fetchone()[0] < 3:
     with db:
         db.execute("UPDATE settings SET modules=modules||',applications' WHERE modules NOT LIKE '%applications%'")
         db.execute("PRAGMA user_version=3")
+media.setup(db)
 applications.setup(db, lambda g: "applications" in config(g)["modules"].split(","))
 current = ContextVar("current_settings", default=None)
 tickets.setup(db, lambda g: "tickets" in config(g)["modules"].split(","))
@@ -334,29 +336,54 @@ async def loa_view(i: discord.Interaction):
 @app_commands.command(name="say", description="Send a message as the bot")
 @app_commands.guild_only()
 @access("say", True)
-async def say(i: discord.Interaction, channel: discord.TextChannel, text: app_commands.Range[str, 1, 2000]):
-    await channel.send(text, allowed_mentions=NO_PINGS)
-    await i.response.send_message(f"Sent in {channel.mention}", ephemeral=True)
+@app_commands.describe(picture_above="Picture shown above the text", picture_below="Picture shown under the text")
+async def say(i: discord.Interaction, channel: discord.TextChannel, text: app_commands.Range[str, 1, 2000],
+              picture_above: discord.Attachment = None, picture_below: discord.Attachment = None):
+    await i.response.defer(ephemeral=True)
+    try:
+        top, bottom = await media.read(picture_above), await media.read(picture_below)
+    except ValueError as error:
+        return await i.followup.send(str(error), ephemeral=True)
+    if top or bottom:
+        color = config(i.guild_id)["color"]
+        view, files = media.card(text, int(color, 16), top, bottom)
+        await channel.send(view=view, files=files, allowed_mentions=NO_PINGS)
+    else:
+        await channel.send(text, allowed_mentions=NO_PINGS)
+    await i.followup.send(f"Sent in {channel.mention}", ephemeral=True)
 
 
 class EmbedModal(discord.ui.Modal, title="Create embed"):
     titel = discord.ui.TextInput(label="Title", max_length=256)
     text = discord.ui.TextInput(label="Text", style=discord.TextStyle.paragraph, max_length=4000)
     farve = discord.ui.TextInput(label="Color (hex, e.g. 0B2A5B)", required=False, max_length=7)
-    billede = discord.ui.TextInput(label="Image URL", required=False)
 
     def __init__(self, channel):
         super().__init__()
         self.channel = channel
+        self.above = discord.ui.FileUpload(required=False, max_values=1)
+        self.below = discord.ui.FileUpload(required=False, max_values=1)
+        self.add_item(discord.ui.Label(text="Picture above the text", component=self.above))
+        self.add_item(discord.ui.Label(text="Picture under the text", component=self.below))
 
     async def on_submit(self, i: discord.Interaction):
         e = make_embed(self.titel.value, self.text.value)
         if re.fullmatch(r"#?[0-9a-fA-F]{6}", self.farve.value):
             e.color = int(self.farve.value.lstrip("#"), 16)
-        if self.billede.value.startswith("https://"):
-            e.set_image(url=self.billede.value)
-        await self.channel.send(embed=e)
-        await i.response.send_message("Embed sent.", ephemeral=True)
+        await i.response.defer(ephemeral=True)
+        try:
+            top, bottom = [await media.read(u.values[0] if u.values else None) for u in (self.above, self.below)]
+        except ValueError as error:
+            return await i.followup.send(str(error), ephemeral=True)
+        if top or bottom:
+            text = f"## {e.title}\n{e.description}\n-# {e.footer.text}"
+            if len(text) > 4000:  # Discord's limit for a picture card
+                return await i.followup.send("With pictures, the text can be about 3600 characters.", ephemeral=True)
+            view, files = media.card(text, e.color, top, bottom)
+            await self.channel.send(view=view, files=files, allowed_mentions=NO_PINGS)
+        else:
+            await self.channel.send(embed=e)
+        await i.followup.send("Embed sent.", ephemeral=True)
 
 
 @app_commands.command(name="embed", description="Build and send an embed")
@@ -416,12 +443,12 @@ class Home(tickets.AdminView):
 
     @discord.ui.button(label="Ticket panel", emoji="🎫")
     async def ticket(self, i, button):
-        await i.response.send_message(embed=tickets.status(tickets.load(i.guild_id)),
+        await i.response.send_message(embed=tickets.dashboard_status(i.guild_id),
                                       view=tickets.TicketDashboard(i.guild_id), ephemeral=True)
 
     @discord.ui.button(label="Applications", emoji="📋")
     async def apps(self, i, button):
-        await i.response.send_message(embed=applications.status(applications.load(i.guild_id)),
+        await i.response.send_message(embed=applications.dashboard_status(i.guild_id),
                                       view=applications.AppDashboard(i.guild_id), ephemeral=True)
 
     @discord.ui.button(label="Appearance", emoji="🎨")
