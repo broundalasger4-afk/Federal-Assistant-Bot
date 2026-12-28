@@ -237,20 +237,41 @@ async def shift_top(i: discord.Interaction):
 async def chain_of_command(i: discord.Interaction, **ranks):
     if not is_command(i):
         return await i.response.send_message(texts.get(i.guild_id, "general.no_access"), ephemeral=True)
-    # rank1, rank2, ... in that order, each role once
-    ordered = sorted((int(name[4:]), role) for name, role in ranks.items() if role)
-    chain.save(i.guild_id, roles=list(dict.fromkeys(role.id for _, role in ordered)))
+    chain.save(i.guild_id, roles=in_order(ranks))
     await i.response.defer(ephemeral=True)
     await chain.post(i)
 
 
+def in_order(ranks):
+    """Role ids from rank1, rank2, ... in that order, each role once."""
+    ordered = sorted((int(name[4:]), role) for name, role in ranks.items() if role)
+    return list(dict.fromkeys(role.id for _, role in ordered))
+
+
 # Discord allows 25 options: build rank1..rank25 instead of writing them all out
-chain_of_command.__signature__ = inspect.Signature(
+RANK_OPTIONS = inspect.Signature(
     [inspect.Parameter("i", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=discord.Interaction)]
     + [inspect.Parameter(f"rank{n}", inspect.Parameter.KEYWORD_ONLY, annotation=discord.Role,
                          default=inspect.Parameter.empty if n == 1 else None) for n in range(1, 26)])
+chain_of_command.__signature__ = RANK_OPTIONS
 chain_cmd = app_commands.guild_only()(app_commands.command(
     name="chain-of-command", description="Post the chain of command, rank1 is the highest")(chain_of_command))
+
+
+async def promotion_ranks(i: discord.Interaction, **ranks):
+    # administrators only: these are roles the bot hands out by itself
+    if not i.user.guild_permissions.administrator:
+        return await i.response.send_message(texts.get(i.guild_id, "general.no_access"), ephemeral=True)
+    ids = in_order(ranks)
+    promotion.save(i.guild_id, ranks=ids)
+    listed = "\n".join(f"{n}. <@&{role}>" for n, role in enumerate(ids, 1))
+    await i.response.send_message(f"Promotion ranks saved, highest first:\n{listed}", ephemeral=True,
+                                  allowed_mentions=NO_PINGS)
+
+
+promotion_ranks.__signature__ = RANK_OPTIONS
+ranks_cmd = app_commands.default_permissions(administrator=True)(app_commands.guild_only()(app_commands.command(
+    name="promotion-ranks", description="Set the ranks for weekly promotions, rank1 is the highest")(promotion_ranks)))
 
 
 @app_commands.command(name="quota-dm", description="DM every agent who has not reached the quota")
@@ -572,7 +593,7 @@ async def dashboard(i: discord.Interaction):
 class FBIBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(LoaButton, embeds.ItemButton, embeds.ItemSelect)
-        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, quota_dm, chain_cmd):
+        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, quota_dm, chain_cmd, ranks_cmd):
             self.tree.add_command(c)
         promotion.start(self)
         self.add_dynamic_items(tickets.OpenButton, tickets.OpenSelect, applications.Apply,
