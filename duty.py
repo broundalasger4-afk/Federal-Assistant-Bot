@@ -87,12 +87,17 @@ def period_start(period, now):
     return 0 if period == "all time" else int(day.timestamp())
 
 
+def total_worked(guild, user, now):
+    """Seconds on duty in the current quota period."""
+    since = period_start(load(guild)["quota_period"], now)
+    rows = db.execute("SELECT * FROM shifts WHERE guild=? AND user=? AND (start>=? OR stop IS NULL)",
+                      (guild, user, since)).fetchall()
+    return sum(worked(r, now) for r in rows)
+
+
 def placeholders(user, guild, shift, now):
     c = load(guild)
-    since = period_start(c["quota_period"], now)
-    rows = db.execute("SELECT * FROM shifts WHERE guild=? AND user=? AND (start>=? OR stop IS NULL)",
-                      (guild, user.id, since)).fetchall()
-    total = sum(worked(r, now) for r in rows)
+    total = total_worked(guild, user.id, now)
     quota = int(c["quota_hours"] * 3600)
     state = "off" if not shift or shift["stop"] else "break" if shift["break_start"] else "on"
     left = quota - total
