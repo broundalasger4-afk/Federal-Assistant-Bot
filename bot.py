@@ -1,6 +1,7 @@
 import os
 import re
 import sqlite3
+import sys
 import time
 from contextvars import ContextVar
 from datetime import datetime
@@ -14,6 +15,7 @@ import applications
 import duty
 import media
 import tickets
+import welcome
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(".env")
@@ -164,6 +166,9 @@ async def callsign_list(i: discord.Interaction, search: str = ""):
 
 
 duty.setup(db, make_embed, log, tag, lambda i: can_use_shifts(i))
+
+
+welcome.setup(db, make_embed, config)
 
 
 # ---------- Shifts ----------
@@ -444,6 +449,12 @@ class Home(tickets.AdminView):
         await i.response.send_message(embed=duty.status(i.guild_id), view=duty.ShiftDashboard(i.guild_id),
                                       ephemeral=True)
 
+    @discord.ui.button(label="Join & welcome", emoji="👋")
+    async def joining(self, i, button):
+        on = i.client.intents.members
+        await i.response.send_message(embed=welcome.status(i.guild_id, on),
+                                      view=welcome.WelcomeDashboard(i.guild_id, on), ephemeral=True)
+
     @discord.ui.button(label="Appearance", emoji="🎨")
     async def look(self, i, button):
         c = config(i.guild_id)
@@ -489,11 +500,17 @@ class FBIBot(commands.Bot):
                                     read_message_history=True, manage_channels=True, manage_roles=True, mention_everyone=True)
         print("Bot is online! Invite link:", discord.utils.oauth_url(self.user.id, permissions=perms))
 
+    async def on_member_join(self, member):
+        await welcome.joined(member)
+
     async def on_guild_join(self, guild):
         await self.sync_to(guild)
 
 
-bot = FBIBot(command_prefix="!", intents=discord.Intents.default())
+intents = discord.Intents.default()
+# Seeing who joins needs "Server Members Intent" switched on in the Developer Portal
+intents.members = not os.getenv("NO_MEMBERS_INTENT")
+bot = FBIBot(command_prefix="!", intents=intents)
 
 
 @bot.tree.error
@@ -512,4 +529,10 @@ if __name__ == "__main__":
         TOKEN = input("Paste your bot token and press Enter: ").strip()
         with open(".env", "w") as f:
             f.write(f"DISCORD_TOKEN={TOKEN}\n")
-    bot.run(TOKEN)
+    try:
+        bot.run(TOKEN)
+    except discord.PrivilegedIntentsRequired:
+        # start again without it, so everything except join roles and welcome keeps working
+        print("Server Members Intent is off: join roles and welcome messages are disabled.")
+        os.environ["NO_MEMBERS_INTENT"] = "1"
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
