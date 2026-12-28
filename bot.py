@@ -15,6 +15,7 @@ import applications
 import duty
 import embeds
 import media
+import quota
 import texts
 import tickets
 import welcome
@@ -183,6 +184,7 @@ async def callsign_list(i: discord.Interaction, search: str = ""):
 
 duty.setup(db, make_embed, log, tag, lambda i: can_use_shifts(i))
 embeds.setup(db, make_embed)
+quota.setup(db, config)
 
 
 welcome.setup(db, make_embed, config)
@@ -225,6 +227,20 @@ async def shift_top(i: discord.Interaction):
                                time=duration(v['total'])) for n, v in enumerate(r, 1))
     text = text or texts.get(i.guild_id, "shift.top_none")
     await i.response.send_message(embed=message_embed(i.guild_id, "shift.top", list=text))
+
+
+@app_commands.command(name="quota-dm", description="DM every agent who has not reached the quota")
+@app_commands.guild_only()
+@access("shifts", True)
+@app_commands.describe(picture_above="Picture shown above the text", picture_below="Picture shown under the text")
+async def quota_dm(i: discord.Interaction, picture_above: discord.Attachment = None,
+                   picture_below: discord.Attachment = None):
+    await i.response.defer(ephemeral=True)
+    try:
+        pictures = (await media.read(picture_above), await media.read(picture_below))
+    except ValueError as error:
+        return await i.followup.send(str(error), ephemeral=True)
+    await quota.run(i, pictures)
 
 
 # ---------- Warrants ----------
@@ -520,7 +536,7 @@ async def dashboard(i: discord.Interaction):
 class FBIBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(LoaButton, embeds.ItemButton, embeds.ItemSelect)
-        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign):
+        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, quota_dm):
             self.tree.add_command(c)
         self.add_dynamic_items(tickets.OpenButton, tickets.OpenSelect, applications.Apply,
                                applications.ApplySelect, applications.Review)
