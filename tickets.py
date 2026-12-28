@@ -6,6 +6,7 @@ import re
 import discord
 
 import media
+import texts
 
 PICTURES = [("ticket_panel_top", "Panel: picture above"), ("ticket_panel_bottom", "Panel: picture below"),
             ("ticket_welcome_top", "Inside ticket: above"), ("ticket_welcome_bottom", "Inside ticket: below")]
@@ -98,16 +99,16 @@ async def open_ticket(i, key):
     c = load(i.guild_id)
     option = next((o for o in c["options"] if o["id"] == key), None)
     if not enabled(i.guild_id) or not option:
-        return await i.response.send_message("This option is not available.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "ticket.unavailable"), ephemeral=True)
     staff = i.guild.get_role(c["staff"] or 0)
     if not staff:
-        return await i.response.send_message("An admin must choose a staff role in /dashboard.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "ticket.no_staff"), ephemeral=True)
     for row in db.execute("SELECT channel FROM tickets WHERE guild=? AND user=?", (i.guild_id, i.user.id)).fetchall():
         if i.guild.get_channel(row[0]):
-            return await i.response.send_message(f"You already have a ticket: <#{row[0]}>", ephemeral=True)
+            return await i.response.send_message(texts.get(i.guild_id, "ticket.exists", channel=f"<#{row[0]}>"), ephemeral=True)
     who = (i.guild_id, i.user.id)
     if who in opening:
-        return await i.response.send_message("Your ticket is being created.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "ticket.creating"), ephemeral=True)
     opening.add(who)
     try:
         await i.response.defer(ephemeral=True)
@@ -124,20 +125,22 @@ async def open_ticket(i, key):
         top, bottom = media.pair(i.guild_id, "ticket_welcome")
         if top or bottom:
             view, files = media.card(f"{mentions}\n## {option['label']}\n{c['welcome']}", color, top, bottom,
-                                     CloseView().children)
+                                     CloseView(i.guild_id).children)
             message = {"view": view, "files": files}
         else:
             e = discord.Embed(title=option["label"], description=c["welcome"], color=color)
-            message = {"content": mentions, "embed": e, "view": CloseView()}
+            message = {"content": mentions, "embed": e, "view": CloseView(i.guild_id)}
         await channel.send(**message, allowed_mentions=discord.AllowedMentions(users=True, roles=True))
-        await i.followup.send(f"Ticket created: {channel.mention}", ephemeral=True)
+        await i.followup.send(texts.get(i.guild_id, "ticket.created", channel=channel.mention), ephemeral=True)
     finally:
         opening.discard(who)
 
 
 class CloseView(discord.ui.View):
-    def __init__(self):
+    def __init__(self, guild=None):
         super().__init__(timeout=None)
+        if guild:
+            self.children[0].label = texts.get(guild, "ticket.close_button")[:80]
 
     @discord.ui.button(label="Close ticket", emoji="🔒", style=discord.ButtonStyle.danger, custom_id="ticket:close")
     async def close(self, i, button):
@@ -145,11 +148,12 @@ class CloseView(discord.ui.View):
         row = db.execute("SELECT user FROM tickets WHERE channel=?", (i.channel_id,)).fetchone()
         staff = i.user.guild_permissions.administrator or any(r.id == c["staff"] for r in i.user.roles)
         if not row or not (staff or i.user.id == row[0]):
-            return await i.response.send_message("You cannot close this ticket.", ephemeral=True)
-        await i.response.send_message("Closing in 5 seconds...")
+            return await i.response.send_message(texts.get(i.guild_id, "ticket.cannot_close"), ephemeral=True)
+        await i.response.send_message(texts.get(i.guild_id, "ticket.closing"))
         log = i.guild.get_channel(c["log"] or 0)
         if log:
-            await log.send(f"🔒 #{i.channel.name}: opened by <@{row[0]}>, closed by {i.user.mention}",
+            await log.send(texts.get(i.guild_id, "ticket.log", channel=i.channel.name, opener=f"<@{row[0]}>",
+                                     user=i.user.mention),
                            allowed_mentions=discord.AllowedMentions.none())
         await asyncio.sleep(5)
         await i.channel.delete()

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import discord
 
 import media
+import texts
 from tickets import STYLES, AdminView, TextModal
 
 DEFAULT = {
@@ -99,7 +100,7 @@ def placeholders(user, guild, shift, now):
             "time": f"<t:{now}:t>", "shift_time": duration(worked(shift, now)) if shift else "0h 0m",
             "worked": duration(total), "quota": duration(quota), "period": c["quota_period"],
             # round up so "0h 0m" only shows once the quota is really reached
-            "remaining": duration((left + 59) // 60 * 60) if left > 0 else "✅ Quota reached"}
+            "remaining": duration((left + 59) // 60 * 60) if left > 0 else texts.get(guild, "shift.quota_reached")}
 
 
 # ---------- Messages ----------
@@ -121,7 +122,7 @@ async def set_role(i, on_duty):
     try:
         await (i.user.add_roles if on_duty else i.user.remove_roles)(role, reason="Shift")
     except discord.HTTPException:
-        return f"I could not change the {role.name} role. An admin must move the bot's role above it."
+        return texts.get(i.guild_id, "shift.role_failed", role=role.name)
 
 
 # ---------- /shift manage ----------
@@ -160,7 +161,7 @@ class ShiftButton(discord.ui.Button):
 
     async def callback(self, i):
         if i.user.id != self.owner or not allowed(i):
-            return await i.response.send_message("You cannot use this shift panel.", ephemeral=True)
+            return await i.response.send_message(texts.get(i.guild_id, "shift.not_yours"), ephemeral=True)
         await press(i, self.action)
 
 

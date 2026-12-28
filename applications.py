@@ -5,6 +5,7 @@ import re
 import discord
 
 import media
+import texts
 from tickets import STYLES, AdminView, TextModal
 
 PICTURES = [("app_panel_top", "Panel: picture above"), ("app_panel_bottom", "Panel: picture below"),
@@ -56,9 +57,9 @@ async def start(i, key, page=0):
     c = load(i.guild_id)
     t = find(c, key)
     if not enabled(i.guild_id) or not t or not t["open"]:
-        return await i.response.send_message("Applications for this position are closed.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "app.closed"), ephemeral=True)
     if pending(i.guild_id, i.user.id, key):
-        return await i.response.send_message("You already have a pending application.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "app.pending"), ephemeral=True)
     await i.response.send_modal(Questions(i, t, page))
 
 
@@ -76,14 +77,14 @@ class Questions(discord.ui.Modal):
     async def on_submit(self, i):
         answers = drafts.get(self.who)
         if answers is None or len(answers) != self.page * 5:
-            return await i.response.send_message("Please start the application again.", ephemeral=True)
+            return await i.response.send_message(texts.get(i.guild_id, "app.restart"), ephemeral=True)
         answers += [(b.label, b.value) for b in self.boxes]
         if len(self.t["questions"]) > len(answers):
             view = discord.ui.View(timeout=900)
-            button = discord.ui.Button(label="Continue", style=discord.ButtonStyle.primary)
+            button = discord.ui.Button(label=texts.get(i.guild_id, "app.continue")[:80], style=discord.ButtonStyle.primary)
             button.callback = lambda x: start(x, self.t["id"], self.page + 1)
             view.add_item(button)
-            return await i.response.send_message("Saved. Continue to the next page.", view=view, ephemeral=True)
+            return await i.response.send_message(texts.get(i.guild_id, "app.next_page"), view=view, ephemeral=True)
         await submit(i, self.t, drafts.pop(self.who))
 
 
@@ -91,27 +92,28 @@ async def submit(i, t, answers):
     c = load(i.guild_id)
     channel = i.guild.get_channel(c["channel"] or 0)
     if not channel:
-        return await i.response.send_message("An admin must choose a review channel in /dashboard.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "app.no_channel"), ephemeral=True)
     if pending(i.guild_id, i.user.id, t["id"]):
-        return await i.response.send_message("You already have a pending application.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "app.pending"), ephemeral=True)
     await i.response.defer(ephemeral=True)
     with db:
         nr = db.execute("INSERT INTO applications(guild,user,type) VALUES(?,?,?)",
                         (i.guild_id, i.user.id, t["id"])).lastrowid
-    e = discord.Embed(title=f"Application #{nr}: {t['label']}"[:100], description=i.user.mention,
-                      color=int(c["color"], 16))
+    values = {"number": nr, "position": t["label"], "user": i.user.mention}
+    e = discord.Embed(title=texts.title(i.guild_id, "app.review", **values)[:100],
+                      description=texts.get(i.guild_id, "app.review", **values), color=int(c["color"], 16))
     for question, answer in answers:
         e.add_field(name=question, value=answer, inline=False)
     view = discord.ui.View(timeout=None)
-    view.add_item(Review("accept", nr))
-    view.add_item(Review("deny", nr))
+    view.add_item(Review("accept", nr, texts.get(i.guild_id, "app.accept")))
+    view.add_item(Review("deny", nr, texts.get(i.guild_id, "app.deny")))
     try:
         await channel.send(embed=e, view=view)
     except discord.HTTPException:
         with db:
             db.execute("DELETE FROM applications WHERE id=?", (nr,))
-        return await i.followup.send("Could not send your application. Contact an admin.", ephemeral=True)
-    await i.followup.send("✅ Your application has been sent.", ephemeral=True)
+        return await i.followup.send(texts.get(i.guild_id, "app.failed"), ephemeral=True)
+    await i.followup.send(texts.get(i.guild_id, "app.sent"), ephemeral=True)
 
 
 def can_review(i):
@@ -119,10 +121,10 @@ def can_review(i):
 
 
 class Review(discord.ui.DynamicItem[discord.ui.Button], template=r"app:(?P<what>accept|deny):(?P<nr>\d+)"):
-    def __init__(self, what, nr):
+    def __init__(self, what, nr, label=None):
         self.what, self.nr = what, nr
         super().__init__(discord.ui.Button(
-            label=what.title(), custom_id=f"app:{what}:{nr}",
+            label=(label or what.title())[:80], custom_id=f"app:{what}:{nr}",
             style=discord.ButtonStyle.success if what == "accept" else discord.ButtonStyle.danger))
 
     @classmethod
@@ -131,7 +133,7 @@ class Review(discord.ui.DynamicItem[discord.ui.Button], template=r"app:(?P<what>
 
     async def callback(self, i):
         if not can_review(i):
-            return await i.response.send_message("Only reviewers can do that.", ephemeral=True)
+            return await i.response.send_message(texts.get(i.guild_id, "app.reviewers_only"), ephemeral=True)
         message = i.message
 
         async def done(i, v):
@@ -147,7 +149,7 @@ async def decide(i, message, what, nr, reason):
         changed = db.execute("UPDATE applications SET status=? WHERE id=? AND guild=? AND status='Pending'",
                              (status, nr, i.guild_id)).rowcount
     if not changed:
-        return await i.followup.send("Already handled.", ephemeral=True)
+        return await i.followup.send(texts.get(i.guild_id, "app.handled"), ephemeral=True)
     c = load(i.guild_id)
     t = find(c, row[1]) or {}
     notes = []
@@ -159,7 +161,8 @@ async def decide(i, message, what, nr, reason):
             except discord.HTTPException:
                 notes.append("Role not given: move the bot's role above it.")
         try:
-            text = f"**{i.guild.name}**: {c[what]}" + (f"\nReason: {reason}" if reason else "")
+            text = texts.get(i.guild_id, "app.dm", server=i.guild.name, message=c[what],
+                             reason=f"\nReason: {reason}" if reason else "")[:4000]
             top, bottom = media.pair(i.guild_id, "app_dm")
             if top or bottom:
                 view, files = media.card(text, int(c["color"], 16), top, bottom)
@@ -171,14 +174,16 @@ async def decide(i, message, what, nr, reason):
     except discord.HTTPException:
         notes.append("The applicant is no longer in the server.")
     e = message.embeds[0]
-    e.title = f"{e.title} [{status}]"
-    e.set_footer(text=f"{status} by {i.user.display_name}" + (f": {reason}" if reason else "")[:150])
+    word = texts.get(i.guild_id, "app.accepted" if what == "accept" else "app.denied")
+    e.title = f"{e.title} [{word}]"[:256]
+    e.set_footer(text=texts.get(i.guild_id, "app.decided", status=word, user=i.user.display_name,
+                                reason=f": {reason}" if reason else "")[:200])
     try:
         await message.edit(embed=e, view=None)
     except discord.HTTPException:
         # embed too long with the decision added: just remove the buttons
         await message.edit(view=None)
-    await i.followup.send(" ".join([f"{status}."] + notes), ephemeral=True)
+    await i.followup.send(" ".join([f"{word}."] + notes), ephemeral=True)
 
 
 # ---------- Panel ----------

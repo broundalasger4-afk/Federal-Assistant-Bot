@@ -13,7 +13,9 @@ from dotenv import load_dotenv
 
 import applications
 import duty
+import embeds
 import media
+import texts
 import tickets
 import welcome
 
@@ -54,6 +56,7 @@ if db.execute("PRAGMA user_version").fetchone()[0] < 3:
         db.execute("UPDATE settings SET modules=modules||',applications' WHERE modules NOT LIKE '%applications%'")
         db.execute("PRAGMA user_version=3")
 media.setup(db)
+texts.setup(db)
 applications.setup(db, lambda g: "applications" in config(g)["modules"].split(","))
 current = ContextVar("current_settings", default=None)
 tickets.setup(db, lambda g: "tickets" in config(g)["modules"].split(","))
@@ -84,11 +87,21 @@ def is_command(i):
     return has_role(i.user, config(i.guild_id)["command_role"])
 
 
+class TurnedOff(app_commands.CheckFailure):
+    pass
+
+
+def message_embed(guild, key, **values):
+    """An editable message with a title, as an embed."""
+    config(guild)  # loads the server's color and footer
+    return make_embed(texts.title(guild, key, **values)[:256], texts.get(guild, key, **values)[:4000] or None)
+
+
 def access(module, command_only=False):
     def check(i):
         c = config(i.guild_id)
         if module not in c["modules"].split(","):
-            raise app_commands.CheckFailure(f"{MODULES[module]} is turned off in the dashboard.")
+            raise TurnedOff(texts.get(i.guild_id, "general.off", feature=MODULES[module]))
         roles = [c["command_role"]] if command_only else [c["command_role"], c["agent_role"]]
         return has_role(i.user, *roles)
     return app_commands.check(check)
@@ -134,13 +147,14 @@ def get_callsign(guild, user):
 async def callsign_set(i: discord.Interaction, name: app_commands.Range[str, 1, 20], member: discord.Member = None):
     member = member or i.user
     if member.id != i.user.id and not is_command(i):
-        return await i.response.send_message("Only command staff can change others' callsigns.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "callsign.set_denied"), ephemeral=True)
     try:
         db_write("INSERT INTO callsigns(guild,user,callsign) VALUES(?,?,?) "
                  "ON CONFLICT(guild,user) DO UPDATE SET callsign=excluded.callsign", i.guild_id, member.id, name)
     except sqlite3.IntegrityError:
-        return await i.response.send_message("That callsign is already taken.", ephemeral=True)
-    await i.response.send_message(f"✅ {member.mention} now has callsign **{discord.utils.escape_markdown(name)}**",
+        return await i.response.send_message(texts.get(i.guild_id, "callsign.taken"), ephemeral=True)
+    await i.response.send_message(texts.get(i.guild_id, "callsign.set", user=member.mention,
+                                            callsign=discord.utils.escape_markdown(name)),
                                   allowed_mentions=NO_PINGS)
 
 
@@ -149,9 +163,9 @@ async def callsign_set(i: discord.Interaction, name: app_commands.Range[str, 1, 
 async def callsign_remove(i: discord.Interaction, member: discord.Member = None):
     member = member or i.user
     if member.id != i.user.id and not is_command(i):
-        return await i.response.send_message("Only command staff can remove others' callsigns.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "callsign.remove_denied"), ephemeral=True)
     cur = db_write("DELETE FROM callsigns WHERE guild=? AND user=?", i.guild_id, member.id)
-    await i.response.send_message("Callsign removed." if cur.rowcount else "No callsign to remove.", ephemeral=True)
+    await i.response.send_message(texts.get(i.guild_id, "callsign.removed" if cur.rowcount else "callsign.nothing"), ephemeral=True)
 
 
 @callsign.command(name="list", description="See all callsigns")
@@ -159,13 +173,16 @@ async def callsign_remove(i: discord.Interaction, member: discord.Member = None)
 async def callsign_list(i: discord.Interaction, search: str = ""):
     r = db_read("SELECT * FROM callsigns WHERE guild=? AND callsign LIKE ? ORDER BY callsign",
                 i.guild_id, f"%{search}%")
-    text = "\n".join(f"**{discord.utils.escape_markdown(c['callsign'])}** <@{c['user']}>" for c in r[:40])
+    text = "\n".join(texts.get(i.guild_id, "callsign.list_line", user=f"<@{c['user']}>",
+                               callsign=discord.utils.escape_markdown(c['callsign'])) for c in r[:40])
     if len(r) > 40:
-        text += f"\n…and {len(r) - 40} more. Use search."
-    await i.response.send_message(embed=make_embed("Callsigns", text or "None found."))
+        text += "\n" + texts.get(i.guild_id, "callsign.list_more", count=len(r) - 40)
+    text = text or texts.get(i.guild_id, "callsign.list_none")
+    await i.response.send_message(embed=message_embed(i.guild_id, "callsign.list", list=text))
 
 
 duty.setup(db, make_embed, log, tag, lambda i: can_use_shifts(i))
+embeds.setup(db, make_embed)
 
 
 welcome.setup(db, make_embed, config)
@@ -192,9 +209,11 @@ async def shift_manage(i: discord.Interaction):
 @access("shifts")
 async def shift_active(i: discord.Interaction):
     r = db_read("SELECT * FROM shifts WHERE guild=? AND stop IS NULL ORDER BY start", i.guild_id)
-    text = "\n".join(f"<@{v['user']}>{tag(i.guild_id, v['user'])} since <t:{v['start']}:R>"
-                     + (" (on break)" if v["break_start"] else "") for v in r[:40])
-    await i.response.send_message(embed=make_embed("Agents on duty", text or "Nobody is on duty."))
+    text = "\n".join(texts.get(i.guild_id, "shift.active_line", **{
+        "user": f"<@{v['user']}>", "callsign": tag(i.guild_id, v['user']), "since": f"<t:{v['start']}:R>",
+        "break": texts.get(i.guild_id, "shift.active_break") if v["break_start"] else ""}) for v in r[:40])
+    text = text or texts.get(i.guild_id, "shift.active_none")
+    await i.response.send_message(embed=message_embed(i.guild_id, "shift.active", list=text))
 
 
 @shift.command(name="leaderboard", description="Total shift time")
@@ -202,8 +221,10 @@ async def shift_active(i: discord.Interaction):
 async def shift_top(i: discord.Interaction):
     r = db_read("SELECT user, SUM(stop-start-IFNULL(paused,0)) AS total FROM shifts WHERE guild=? AND stop IS NOT NULL "
              "GROUP BY user ORDER BY total DESC LIMIT 10", i.guild_id)
-    text = "\n".join(f"**{n}.** <@{v['user']}>: {duration(v['total'])}" for n, v in enumerate(r, 1))
-    await i.response.send_message(embed=make_embed("🏆 Top 10 shift time", text or "No shifts yet."))
+    text = "\n".join(texts.get(i.guild_id, "shift.top_line", place=n, user=f"<@{v['user']}>",
+                               time=duration(v['total'])) for n, v in enumerate(r, 1))
+    text = text or texts.get(i.guild_id, "shift.top_none")
+    await i.response.send_message(embed=message_embed(i.guild_id, "shift.top", list=text))
 
 
 # ---------- Warrants ----------
@@ -226,12 +247,13 @@ def warrant_embed(guild, nr):
     if not r:
         return None
     w = r[0]
-    e = make_embed(f"🚨 Warrant #{w['id']}: {w['suspect']}")
-    e.add_field(name="Charge", value=w["charge"], inline=False)
-    e.add_field(name="Details", value=w["details"], inline=False)
-    e.add_field(name="Priority", value=w["priority"])
-    e.add_field(name="Status", value="Active" if w["active"] else f"Closed by <@{w['closed_by']}>")
-    e.add_field(name="Issued by", value=f"<@{w['issued_by']}> <t:{w['time']}:d>")
+    e = message_embed(guild, "warrant.embed", number=w['id'], suspect=w['suspect'])
+    e.add_field(name=texts.get(guild, "warrant.charge")[:256], value=w["charge"], inline=False)
+    e.add_field(name=texts.get(guild, "warrant.details")[:256], value=w["details"], inline=False)
+    e.add_field(name=texts.get(guild, "warrant.priority")[:256], value=w["priority"])
+    e.add_field(name=texts.get(guild, "warrant.status")[:256], value=texts.get(guild, "warrant.active") if w["active"]
+                else texts.get(guild, "warrant.closed_by", user=f"<@{w['closed_by']}>"))
+    e.add_field(name=texts.get(guild, "warrant.issued")[:256], value=f"<@{w['issued_by']}> <t:{w['time']}:d>")
     return e
 
 
@@ -240,7 +262,7 @@ def warrant_embed(guild, nr):
 async def warrant_view(i: discord.Interaction, number: int):
     e = warrant_embed(i.guild_id, number)
     if not e:
-        return await i.response.send_message("Warrant not found.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "warrant.not_found"), ephemeral=True)
     await i.response.send_message(embed=e)
 
 
@@ -249,10 +271,12 @@ async def warrant_view(i: discord.Interaction, number: int):
 async def warrant_list(i: discord.Interaction, search: str = ""):
     r = db_read("SELECT * FROM warrants WHERE guild=? AND active=1 AND suspect LIKE ? ORDER BY id DESC",
              i.guild_id, f"%{search}%")
-    text = "\n".join(f"**#{w['id']}** {w['suspect']}: {w['charge'][:80]} ({w['priority']})" for w in r[:15])
+    text = "\n".join(texts.get(i.guild_id, "warrant.list_line", number=w['id'], suspect=w['suspect'],
+                               charge=w['charge'][:80], priority=w['priority']) for w in r[:15])
     if len(r) > 15:
-        text += f"\n…and {len(r) - 15} more. Use search."
-    await i.response.send_message(embed=make_embed("Active warrants", text or "None found."))
+        text += "\n" + texts.get(i.guild_id, "warrant.list_more", count=len(r) - 15)
+    text = text or texts.get(i.guild_id, "warrant.list_none")
+    await i.response.send_message(embed=message_embed(i.guild_id, "warrant.list", list=text))
 
 
 @warrant.command(name="close", description="Close a warrant")
@@ -260,7 +284,7 @@ async def warrant_list(i: discord.Interaction, search: str = ""):
 async def warrant_close(i: discord.Interaction, number: int):
     cur = db_write("UPDATE warrants SET active=0, closed_by=? WHERE id=? AND guild=? AND active=1",
               i.user.id, number, i.guild_id)
-    reply = f"✅ Warrant #{number} is now closed." if cur.rowcount else "No active warrant with that number."
+    reply = texts.get(i.guild_id, "warrant.close_ok" if cur.rowcount else "warrant.close_none", number=number)
     await i.response.send_message(reply, ephemeral=not cur.rowcount)
 
 
@@ -269,10 +293,10 @@ loa = app_commands.Group(name="loa", description="Leave of absence", guild_only=
 
 
 class LoaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"loa:(?P<choice>yes|no):(?P<nr>\d+)"):
-    def __init__(self, choice: str, nr: int):
+    def __init__(self, choice: str, nr: int, label: str = None):
         self.choice, self.nr = choice, nr
         super().__init__(discord.ui.Button(
-            label="Approve" if choice == "yes" else "Deny",
+            label=(label or ("Approve" if choice == "yes" else "Deny"))[:80],
             style=discord.ButtonStyle.success if choice == "yes" else discord.ButtonStyle.danger,
             custom_id=f"loa:{choice}:{nr}"))
 
@@ -282,14 +306,16 @@ class LoaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"loa:(?P<ch
 
     async def callback(self, i: discord.Interaction):
         if not is_command(i):
-            return await i.response.send_message("Command staff only.", ephemeral=True)
-        status = "Approved" if self.choice == "yes" else "Denied"
+            return await i.response.send_message(texts.get(i.guild_id, "loa.staff_only"), ephemeral=True)
+        status = "Approved" if self.choice == "yes" else "Denied"  # stored value
         cur = db_write("UPDATE loa SET status=?, handled_by=? WHERE id=? AND guild=? AND status='Pending'",
                   status, i.user.id, self.nr, i.guild_id)
         if not cur.rowcount:
-            return await i.response.send_message("Already handled.", ephemeral=True)
+            return await i.response.send_message(texts.get(i.guild_id, "loa.handled"), ephemeral=True)
         e = i.message.embeds[0]
-        e.add_field(name="Decision", value=f"{status} by {i.user.mention}", inline=False)
+        word = texts.get(i.guild_id, "loa.approved" if self.choice == "yes" else "loa.denied")
+        e.add_field(name=texts.title(i.guild_id, "loa.decision")[:256], inline=False,
+                    value=texts.get(i.guild_id, "loa.decision", status=word, user=i.user.mention))
         await i.response.edit_message(embed=e, view=None)
 
 
@@ -301,18 +327,19 @@ async def loa_request(i: discord.Interaction, date_from: str, date_to: str, reas
         if end_date < start:
             raise ValueError
     except ValueError:
-        return await i.response.send_message("Invalid dates. Use DD-MM-YYYY.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "loa.bad_dates"), ephemeral=True)
     channel = i.guild.get_channel(config(i.guild_id)["loa_channel"] or 0)
     if not channel:
-        return await i.response.send_message("No LOA channel set. An admin can set it in /dashboard.", ephemeral=True)
+        return await i.response.send_message(texts.get(i.guild_id, "loa.no_channel"), ephemeral=True)
     nr = db_write("INSERT INTO loa(guild,user,date_from,date_to,reason) VALUES(?,?,?,?,?)",
              i.guild_id, i.user.id, date_from, date_to, reason).lastrowid
-    e = make_embed(f"📅 LOA request #{nr}", f"{i.user.mention}\n**From:** {date_from}\n**To:** {date_to}\n**Reason:** {reason}")
+    e = message_embed(i.guild_id, "loa.request", **{"number": nr, "user": i.user.mention, "from": date_from,
+                                                   "to": date_to, "reason": reason})
     view = discord.ui.View(timeout=None)
-    view.add_item(LoaButton("yes", nr))
-    view.add_item(LoaButton("no", nr))
+    view.add_item(LoaButton("yes", nr, texts.get(i.guild_id, "loa.approve")))
+    view.add_item(LoaButton("no", nr, texts.get(i.guild_id, "loa.deny")))
     await channel.send(embed=e, view=view)
-    await i.response.send_message("Your request has been sent.", ephemeral=True)
+    await i.response.send_message(texts.get(i.guild_id, "loa.sent"), ephemeral=True)
 
 
 @loa.command(name="view", description="View LOA (yours, or all for command staff)")
@@ -321,8 +348,12 @@ async def loa_view(i: discord.Interaction):
     show_all = is_command(i)
     r = db_read("SELECT * FROM loa WHERE guild=? AND (? OR user=?) ORDER BY id DESC LIMIT 15",
              i.guild_id, show_all, i.user.id)
-    text = "\n".join(f"**#{x['id']}** <@{x['user']}> {x['date_from']} → {x['date_to']}: {x['status']}" for x in r)
-    await i.response.send_message(embed=make_embed("LOA", text or "No LOA."), ephemeral=True)
+    words = {"Approved": texts.get(i.guild_id, "loa.approved"), "Denied": texts.get(i.guild_id, "loa.denied")}
+    text = "\n".join(texts.get(i.guild_id, "loa.view_line", **{
+        "number": x['id'], "user": f"<@{x['user']}>", "from": x['date_from'], "to": x['date_to'],
+        "status": words.get(x['status'], x['status'])}) for x in r)
+    text = text or texts.get(i.guild_id, "loa.view_none")
+    await i.response.send_message(embed=message_embed(i.guild_id, "loa.view", list=text), ephemeral=True)
 
 
 # ---------- Messages and embeds ----------
@@ -343,7 +374,7 @@ async def say(i: discord.Interaction, channel: discord.TextChannel, text: app_co
         await channel.send(view=view, files=files, allowed_mentions=NO_PINGS)
     else:
         await channel.send(text, allowed_mentions=NO_PINGS)
-    await i.followup.send(f"Sent in {channel.mention}", ephemeral=True)
+    await i.followup.send(texts.get(i.guild_id, "general.say_sent", channel=channel.mention), ephemeral=True)
 
 
 class EmbedModal(discord.ui.Modal, title="Create embed"):
@@ -360,6 +391,7 @@ class EmbedModal(discord.ui.Modal, title="Create embed"):
         self.add_item(discord.ui.Label(text="Picture under the text", component=self.below))
 
     async def on_submit(self, i: discord.Interaction):
+        config(i.guild_id)
         e = make_embed(self.titel.value, self.text.value)
         if re.fullmatch(r"#?[0-9a-fA-F]{6}", self.farve.value):
             e.color = int(self.farve.value.lstrip("#"), 16)
@@ -368,15 +400,15 @@ class EmbedModal(discord.ui.Modal, title="Create embed"):
             top, bottom = [await media.read(u.values[0] if u.values else None) for u in (self.above, self.below)]
         except ValueError as error:
             return await i.followup.send(str(error), ephemeral=True)
-        if top or bottom:
-            text = f"## {e.title}\n{e.description}\n-# {e.footer.text}"
-            if len(text) > 4000:  # Discord's limit for a picture card
-                return await i.followup.send("With pictures, the text can be about 3600 characters.", ephemeral=True)
-            view, files = media.card(text, e.color, top, bottom)
-            await self.channel.send(view=view, files=files, allowed_mentions=NO_PINGS)
-        else:
-            await self.channel.send(embed=e)
-        await i.followup.send("Embed sent.", ephemeral=True)
+        if (top or bottom) and len(f"## {e.title}\n{e.description}\n-# {e.footer.text}") > 4000:
+            return await i.followup.send("With pictures, the text can be about 3600 characters.", ephemeral=True)
+        nr = embeds.create(i.guild_id, {"title": e.title, "text": e.description, "color": f"{e.color.value:06x}",
+                                        "mode": "buttons", "placeholder": "Make a selection", "items": [], "next": 1})
+        for slot, picture in (("top", top), ("bottom", bottom)):
+            if picture:
+                embeds.save_picture(i.guild_id, f"embed{nr}_{slot}", picture)
+        builder = embeds.Builder(i.guild_id, nr, self.channel)
+        await i.followup.send(**builder.overview(i.guild_id), ephemeral=True)
 
 
 @app_commands.command(name="embed", description="Build and send an embed")
@@ -455,6 +487,12 @@ class Home(tickets.AdminView):
         await i.response.send_message(embed=welcome.status(i.guild_id, on),
                                       view=welcome.WelcomeDashboard(i.guild_id, on), ephemeral=True)
 
+    @discord.ui.button(label="Messages", emoji="💬")
+    async def messages(self, i, button):
+        await i.response.send_message("Edit any reply the bot sends. Shift panel, ticket, application and welcome "
+                                      "texts are under their own buttons.", view=texts.MessagesDashboard(),
+                                      ephemeral=True)
+
     @discord.ui.button(label="Appearance", emoji="🎨")
     async def look(self, i, button):
         c = config(i.guild_id)
@@ -481,7 +519,7 @@ async def dashboard(i: discord.Interaction):
 # ---------- Bot ----------
 class FBIBot(commands.Bot):
     async def setup_hook(self):
-        self.add_dynamic_items(LoaButton)
+        self.add_dynamic_items(LoaButton, embeds.ItemButton, embeds.ItemSelect)
         for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign):
             self.tree.add_command(c)
         self.add_dynamic_items(tickets.OpenButton, tickets.OpenSelect, applications.Apply,
@@ -515,11 +553,13 @@ bot = FBIBot(command_prefix="!", intents=intents)
 
 @bot.tree.error
 async def on_error(i: discord.Interaction, error: app_commands.AppCommandError):
-    if isinstance(error, app_commands.CheckFailure):
-        text = str(error) if "dashboard." in str(error) else "You do not have access to this command."
+    if isinstance(error, TurnedOff):
+        text = str(error)
+    elif isinstance(error, app_commands.CheckFailure):
+        text = texts.get(i.guild_id, "general.no_access")
     else:
         print("Fejl:", repr(error))
-        text = "Something went wrong. Check the bot can access the channel."
+        text = texts.get(i.guild_id, "general.error")
     send = i.followup.send if i.response.is_done() else i.response.send_message
     await send(text, ephemeral=True)
 
