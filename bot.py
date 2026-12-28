@@ -1,3 +1,4 @@
+import inspect
 import os
 import re
 import sqlite3
@@ -12,6 +13,7 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 import applications
+import chain
 import duty
 import embeds
 import media
@@ -184,6 +186,7 @@ async def callsign_list(i: discord.Interaction, search: str = ""):
 
 duty.setup(db, make_embed, log, tag, lambda i: can_use_shifts(i))
 embeds.setup(db, make_embed)
+chain.setup(db, config)
 quota.setup(db, config)
 
 
@@ -227,6 +230,25 @@ async def shift_top(i: discord.Interaction):
                                time=duration(v['total'])) for n, v in enumerate(r, 1))
     text = text or texts.get(i.guild_id, "shift.top_none")
     await i.response.send_message(embed=message_embed(i.guild_id, "shift.top", list=text))
+
+
+async def chain_of_command(i: discord.Interaction, **ranks):
+    if not is_command(i):
+        return await i.response.send_message(texts.get(i.guild_id, "general.no_access"), ephemeral=True)
+    # rank1, rank2, ... in that order, each role once
+    ordered = sorted((int(name[4:]), role) for name, role in ranks.items() if role)
+    chain.save(i.guild_id, roles=list(dict.fromkeys(role.id for _, role in ordered)))
+    await i.response.defer(ephemeral=True)
+    await chain.post(i)
+
+
+# Discord allows 25 options: build rank1..rank25 instead of writing them all out
+chain_of_command.__signature__ = inspect.Signature(
+    [inspect.Parameter("i", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=discord.Interaction)]
+    + [inspect.Parameter(f"rank{n}", inspect.Parameter.KEYWORD_ONLY, annotation=discord.Role,
+                         default=inspect.Parameter.empty if n == 1 else None) for n in range(1, 26)])
+chain_cmd = app_commands.guild_only()(app_commands.command(
+    name="chain-of-command", description="Post the chain of command, rank1 is the highest")(chain_of_command))
 
 
 @app_commands.command(name="quota-dm", description="DM every agent who has not reached the quota")
@@ -503,6 +525,12 @@ class Home(tickets.AdminView):
         await i.response.send_message(embed=welcome.status(i.guild_id, on),
                                       view=welcome.WelcomeDashboard(i.guild_id, on), ephemeral=True)
 
+    @discord.ui.button(label="Chain of command", emoji="🏛️")
+    async def command_chain(self, i, button):
+        on = i.client.intents.members
+        await i.response.send_message(embed=chain.status(i.guild_id, on),
+                                      view=chain.ChainDashboard(i.guild_id, on), ephemeral=True)
+
     @discord.ui.button(label="Messages", emoji="💬")
     async def messages(self, i, button):
         await i.response.send_message("Edit any reply the bot sends. Shift panel, ticket, application and welcome "
@@ -536,7 +564,7 @@ async def dashboard(i: discord.Interaction):
 class FBIBot(commands.Bot):
     async def setup_hook(self):
         self.add_dynamic_items(LoaButton, embeds.ItemButton, embeds.ItemSelect)
-        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, quota_dm):
+        for c in (shift, warrant, loa, say, embed_cmd, dashboard, callsign, quota_dm, chain_cmd):
             self.tree.add_command(c)
         self.add_dynamic_items(tickets.OpenButton, tickets.OpenSelect, applications.Apply,
                                applications.ApplySelect, applications.Review)
@@ -550,12 +578,19 @@ class FBIBot(commands.Bot):
     async def on_ready(self):
         for guild in self.guilds:
             await self.sync_to(guild)
+            chain.schedule(guild)  # catch rank changes made while the bot was offline
         perms = discord.Permissions(view_channel=True, send_messages=True, embed_links=True, attach_files=True,
                                     read_message_history=True, manage_channels=True, manage_roles=True, mention_everyone=True)
         print("Bot is online! Invite link:", discord.utils.oauth_url(self.user.id, permissions=perms))
 
     async def on_member_join(self, member):
         await welcome.joined(member)
+
+    async def on_member_update(self, before, after):
+        chain.member_changed(before, after)
+
+    async def on_member_remove(self, member):
+        chain.member_left(member)
 
     async def on_guild_join(self, guild):
         await self.sync_to(guild)
