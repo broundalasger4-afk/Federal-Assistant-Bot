@@ -12,6 +12,7 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 import applications
+import chain
 import duty
 import embeds
 import media
@@ -183,6 +184,7 @@ async def callsign_list(i: discord.Interaction, search: str = ""):
 
 duty.setup(db, make_embed, log, tag, lambda i: can_use_shifts(i))
 embeds.setup(db, make_embed)
+chain.setup(db, config)
 
 
 welcome.setup(db, make_embed, config)
@@ -487,6 +489,12 @@ class Home(tickets.AdminView):
         await i.response.send_message(embed=welcome.status(i.guild_id, on),
                                       view=welcome.WelcomeDashboard(i.guild_id, on), ephemeral=True)
 
+    @discord.ui.button(label="Chain of command", emoji="🏛️")
+    async def command_chain(self, i, button):
+        on = i.client.intents.members
+        await i.response.send_message(embed=chain.status(i.guild_id, on),
+                                      view=chain.ChainDashboard(i.guild_id, on), ephemeral=True)
+
     @discord.ui.button(label="Messages", emoji="💬")
     async def messages(self, i, button):
         await i.response.send_message("Edit any reply the bot sends. Shift panel, ticket, application and welcome "
@@ -534,12 +542,19 @@ class FBIBot(commands.Bot):
     async def on_ready(self):
         for guild in self.guilds:
             await self.sync_to(guild)
+            chain.schedule(guild)  # catch rank changes made while the bot was offline
         perms = discord.Permissions(view_channel=True, send_messages=True, embed_links=True, attach_files=True,
                                     read_message_history=True, manage_channels=True, manage_roles=True, mention_everyone=True)
         print("Bot is online! Invite link:", discord.utils.oauth_url(self.user.id, permissions=perms))
 
     async def on_member_join(self, member):
         await welcome.joined(member)
+
+    async def on_member_update(self, before, after):
+        chain.member_changed(before, after)
+
+    async def on_member_remove(self, member):
+        chain.member_left(member)
 
     async def on_guild_join(self, guild):
         await self.sync_to(guild)
