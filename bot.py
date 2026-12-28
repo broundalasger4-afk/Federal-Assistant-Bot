@@ -11,6 +11,7 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 import applications
+import duty
 import media
 import tickets
 
@@ -51,6 +52,7 @@ if db.execute("PRAGMA user_version").fetchone()[0] < 3:
         db.execute("UPDATE settings SET modules=modules||',applications' WHERE modules NOT LIKE '%applications%'")
         db.execute("PRAGMA user_version=3")
 media.setup(db)
+duty.setup(db)
 applications.setup(db, lambda g: "applications" in config(g)["modules"].split(","))
 current = ContextVar("current_settings", default=None)
 tickets.setup(db, lambda g: "tickets" in config(g)["modules"].split(","))
@@ -101,11 +103,11 @@ def make_embed(titel, text=None):
     return e
 
 
-async def log(guild, embed):
+async def log(guild, embed, message=None):
     channel = guild.get_channel(config(guild.id)["log_channel"] or 0)
     if channel:
         try:
-            await channel.send(embed=embed)
+            await channel.send(**(message or {"embed": embed}))
         except discord.HTTPException as error:
             print("Log error:", error)
 
@@ -171,6 +173,20 @@ def active_shift(i):
     return r[0] if r else None
 
 
+async def announce(i, kind, **values):
+    """Send the customised shift message, update the on-duty role and write the shift log."""
+    c = duty.load(i.guild_id)
+    values["user"] = i.user.mention
+    values["callsign"] = tag(i.guild_id, i.user.id)
+    e = make_embed(duty.fill(c[f"{kind}_title"], values)[:256], duty.fill(c[f"{kind}_text"], values))
+    await i.response.defer()  # uploading pictures can take longer than Discord waits
+    await i.followup.send(**duty.message(i.guild_id, kind, e))
+    warning = await duty.set_role(i, kind == "start")
+    if warning:
+        await i.followup.send(warning, ephemeral=True)
+    await log(i.guild, e, duty.message(i.guild_id, kind, e))
+
+
 @shift.command(name="start", description="Start your shift")
 @access("shifts")
 async def shift_start(i: discord.Interaction):
@@ -178,9 +194,7 @@ async def shift_start(i: discord.Interaction):
         return await i.response.send_message("You are already on shift.", ephemeral=True)
     now = int(time.time())
     db_write("INSERT INTO shifts(guild,user,start) VALUES(?,?,?)", i.guild_id, i.user.id, now)
-    e = make_embed("🟢 Shift started", f"{i.user.mention}{tag(i.guild_id, i.user.id)} went on duty <t:{now}:t>")
-    await i.response.send_message(embed=e)
-    await log(i.guild, e)
+    await announce(i, "start", time=f"<t:{now}:t>", duration="")
 
 
 @shift.command(name="end", description="End your shift")
@@ -191,9 +205,7 @@ async def shift_end(i: discord.Interaction):
         return await i.response.send_message("You are not on shift.", ephemeral=True)
     now = int(time.time())
     db_write("UPDATE shifts SET stop=? WHERE id=?", now, v["id"])
-    e = make_embed("🔴 Shift ended", f"{i.user.mention} was on duty for **{duration(now - v['start'])}**")
-    await i.response.send_message(embed=e)
-    await log(i.guild, e)
+    await announce(i, "end", time=f"<t:{now}:t>", duration=duration(now - v["start"]))
 
 
 @shift.command(name="active", description="See who is on duty")
@@ -450,6 +462,11 @@ class Home(tickets.AdminView):
     async def apps(self, i, button):
         await i.response.send_message(embed=applications.dashboard_status(i.guild_id),
                                       view=applications.AppDashboard(i.guild_id), ephemeral=True)
+
+    @discord.ui.button(label="Shifts", emoji="🕒")
+    async def shifts(self, i, button):
+        await i.response.send_message(embed=duty.status(i.guild_id), view=duty.ShiftDashboard(i.guild_id),
+                                      ephemeral=True)
 
     @discord.ui.button(label="Appearance", emoji="🎨")
     async def look(self, i, button):
